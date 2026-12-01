@@ -15,7 +15,7 @@ The pipeline is designed for inspectable detection logic, reproducible runs, and
 
 ## 2. Data Pipeline Architecture
 
-![IAM Insights synthetic IAM data engineering pipeline: five operational sources and one reference feed flow through Pub/Sub, Cloud Storage, Dataproc Serverless PySpark, and BigQuery](assets/iam-synthetic-pipeline.png)
+![IAM Insights synthetic IAM data engineering pipeline: five operational sources and one reference feed flow through Pub/Sub, Cloud Storage, Dataproc Serverless PySpark, and BigQuery](iam-synthetic-pipeline.png)
 
 *Figure: Five synthetic operational sources (Okta, Saviynt, Active Directory, HR Lifecycle, and Application Usage), plus an Anomaly Key reference feed, are processed into 22 BigQuery analytics outputs. Individual dataset record counts are intentionally omitted from the diagram.*
 
