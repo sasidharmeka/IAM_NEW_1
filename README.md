@@ -1,183 +1,230 @@
-# IAM analytics pipeline — manual and low cost
+# IAM Insights — GCP Identity Analytics Pipeline
 
-This project publishes the included synthetic IAM events, converts them to
-Parquet, runs 22 PySpark detections in one Managed Service for Apache Spark
-(Dataproc Serverless) batch, and writes the current findings to BigQuery.
+**An end-to-end data engineering pipeline for identity and access management (IAM) security analytics, built using Google Cloud, PySpark, BigQuery, and GitHub Actions.**
 
-There is no Composer, Airflow, Cloud Run, Workflows, Scheduler, Docker image,
-always-on VM, or automatic cloud deployment. The only cloud entry point is a
-manual GitHub Actions workflow.
+## 1. Project Overview
 
-## Do I need to edit the code?
+Enterprise identity and access management systems produce events across authentication services, directories, access governance platforms, and business applications. Investigating identity-related risks requires consolidating these events into a consistent analytical view.
 
-No. For the included data and workflow, do not put project IDs, bucket names,
-keys, or service-account emails in the source code. Configure the selected
-GitHub Environment as described below, then choose an operation in Actions.
+This project implements a cloud-based data pipeline that ingests synthetic IAM events, transforms them into structured analytical datasets, and generates findings across **22 identity-security analytics outputs**.
 
-The only normal reason to edit code is to change detections or add a new source
-schema. The sample CSV files can be replaced with data that has the same column
-names.
+The pipeline combines:
 
-## What runs
+- **Google Cloud Pub/Sub** for event ingestion.
+- **Google Cloud Storage** for deduplicated Parquet storage.
+- **Dataproc Serverless with PySpark** for distributed transformation and detection logic.
+- **BigQuery** for storing and querying consolidated identity analytics.
+- **GitHub Actions** for controlled, manually triggered pipeline execution.
+
+The architecture is designed for reproducibility, inspectable detection logic, and cost-conscious experimentation without continuously running infrastructure.
+
+This repository contains the **data engineering and analytics layer** of the broader [IAM Insights project](https://sasidharmeka.github.io/iam-insights/). The conversational AI application, governed query tools, and agent evaluation components are maintained separately in [multi-agent-iam-demo](https://github.com/sasidharmeka/multi-agent-iam-demo).
+
+## 2. Data Pipeline Architecture
 
 ```text
-Manual GitHub Actions run
-  ├─ validate-only: lint + tests; no GCP authentication
-  └─ cloud run
-       ├─ producer.py -> one Pub/Sub topic
-       ├─ consumer.py -> gs://BUCKET/source/SOURCE/*.parquet
-       └─ full-pipeline only -> one TTL-bounded Spark batch -> BigQuery
+Six Synthetic IAM Data Sources
+             |
+             v
+     Event Producer
+             |
+             v
+      Google Pub/Sub
+             |
+             v
+     Ingestion Consumer
+       - Deduplication
+       - Parquet conversion
+       - Upload verification
+             |
+             v
+     Google Cloud Storage
+       - Source-organized
+         Parquet datasets
+             |
+             v
+    Dataproc Serverless
+         PySpark
+       - Explicit schemas
+       - Data transformation
+       - 22 analytics outputs
+             |
+             v
+          BigQuery
+       - Risk findings
+       - Identity timelines
+       - Behavioral signals
+       - Risk scores
 ```
 
-The producer validates all six CSV files before publishing anything. The
-consumer acknowledges messages only after every Parquet upload succeeds. The
-Spark job deduplicates source IDs, computes all detections in one batch, and
-overwrites the current result tables so retries do not append duplicates.
+The ingestion and processing stages are executed through a manually triggered GitHub Actions workflow.
 
-## Fastest GitHub setup
+### Ingestion
 
-### 1. Create or choose one GCP service account
+The producer validates the six included synthetic CSV datasets before publishing events to Pub/Sub.
 
-For a personal demo, the simplest setup uses one service account for GitHub and
-the Spark runtime. The commands below are a one-time setup, not part of each
-pipeline run. Replace only `YOUR_PROJECT_ID`.
+The consumer processes incoming messages, deduplicates records, and writes Parquet files to Google Cloud Storage. Messages are acknowledged only after the corresponding uploads succeed.
 
-```bash
-export PROJECT_ID="YOUR_PROJECT_ID"
-export SA_NAME="iam-pipeline"
-export SA_EMAIL="${SA_NAME}@${PROJECT_ID}.iam.gserviceaccount.com"
+### Transformation and Analytics
 
-gcloud config set project "${PROJECT_ID}"
-gcloud iam service-accounts create "${SA_NAME}" \
-  --display-name="IAM pipeline demo"
+A consolidated Dataproc Serverless PySpark batch:
 
-for ROLE in \
-  roles/serviceusage.serviceUsageAdmin \
-  roles/storage.admin \
-  roles/pubsub.editor \
-  roles/bigquery.admin \
-  roles/dataproc.editor \
-  roles/dataproc.worker
-do
-  gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
-    --member="serviceAccount:${SA_EMAIL}" \
-    --role="${ROLE}"
-done
+- Reads the Parquet datasets from Cloud Storage.
+- Applies explicit source schemas.
+- Deduplicates source event identifiers.
+- Performs identity-security transformations and detection logic.
+- Writes the resulting analytical tables to BigQuery.
 
-gcloud iam service-accounts add-iam-policy-binding "${SA_EMAIL}" \
-  --member="serviceAccount:${SA_EMAIL}" \
-  --role="roles/iam.serviceAccountUser"
+The pipeline overwrites current result tables rather than continuously appending results, helping prevent duplicate findings during repeated runs.
 
-gcloud iam service-accounts keys create iam-pipeline-key.json \
-  --iam-account="${SA_EMAIL}"
+## 3. Identity Security Analytics
+
+The pipeline generates 22 BigQuery outputs covering several categories of IAM-related risk.
+
+| Category | Example analytics |
+|---|---|
+| Authentication security | MFA bypass, impossible travel, impossible login events |
+| Privilege governance | Privilege escalation without requests, role drift, stale access |
+| Identity lifecycle | Orphaned users, orphaned events, identity timelines |
+| Access anomalies | Shadow access, rejected-but-executed requests, suspicious approver behavior |
+| Behavioral analytics | Unusual activity sequences, anomalous data transfers, AD group churn |
+| Consolidated findings | Risk scores and additional identity-risk summaries |
+
+The complete output set is:
+
+```text
+impossible_login_anomalies
+mfa_bypass_events
+mfa_bypass_events_all_apps
+impossible_travel_events
+privilege_escalation_without_request
+ad_volume_spikes
+rejected_but_executed
+high_risk_sequence
+excessive_data_transferred
+role_drift
+stale_access
+multi_app_single_session
+mfa_drift
+suspicious_approver_behavior
+ad_group_churn_rate
+orphan_event_detection
+orphan_user_detection
+cleanest_users
+shadow_access_events
+risk_scores
+identity_timelines
+suspicious_time_warp
 ```
 
-These roles are deliberately simple for a standalone demo project. For a
-shared or production project, split the GitHub deploy identity from the Spark
-runtime identity and reduce permissions. If your organization blocks service
-account keys, use Workload Identity Federation instead.
+Each output includes metadata such as the detection name, deterministic finding identifier, event date, pipeline run identifier, and detection timestamp.
 
-Never commit `iam-pipeline-key.json`. Copy its entire JSON content into the
-GitHub secret in the next step, verify authentication, and remove the local
-copy.
+**Important limitation:** These are rule-based analytical findings generated using synthetic data. The project does not claim independently validated detection accuracy or proven effectiveness in a production enterprise environment.
 
-### 2. Create a GitHub Environment
+## 4. Workflow Execution
 
-Open **Repository → Settings → Environments**, create `dev`, and add these
-Environment variables:
+The pipeline is operated through a manually triggered GitHub Actions workflow:
 
-| GitHub Environment variable | Required for | Value |
-| --- | --- | --- |
-| `GCP_PROJECT_ID` | ingestion/full | GCP project ID, not the project name |
-| `BUCKET_NAME` | ingestion/full | Globally unique bucket name, without `gs://` |
-| `BQ_DATASET` | full only | For example `iam_data_dev`; letters, numbers, underscores |
-| `DATAPROC_SERVICE_ACCOUNT` | full only | Service-account email, such as `iam-pipeline@PROJECT_ID.iam.gserviceaccount.com` |
-| `GCP_REGION` | optional | Defaults to `us-central1` |
+`.github/workflows/run-pipeline.yaml`
 
-For the fastest authentication path, add one Environment secret:
+Three execution modes are available:
 
-| GitHub Environment secret | Value |
-| --- | --- |
-| `GCP_SA_KEY` | The entire contents of `iam-pipeline-key.json` |
+| Operation | Description |
+|---|---|
+| `validate-only` | Runs compilation, linting, and tests without accessing Google Cloud |
+| `ingestion-only` | Runs Pub/Sub ingestion and Parquet storage without Spark processing |
+| `full-pipeline` | Executes ingestion, one Dataproc Serverless Spark batch, and BigQuery writes |
 
-Leave `WIF_PROVIDER` and `DEPLOY_SERVICE_ACCOUNT` unset when using
-`GCP_SA_KEY`.
+The recommended execution sequence is:
 
-For keyless authentication, do the opposite: omit `GCP_SA_KEY` and add these
-Environment variables after configuring a GitHub Workload Identity provider:
+1. Run `validate-only` to verify the code and tests.
+2. Run `ingestion-only` to verify event ingestion and Parquet storage.
+3. Run `full-pipeline` to execute the complete analytical workflow.
 
-| GitHub Environment variable | Value |
-| --- | --- |
-| `WIF_PROVIDER` | Full provider resource name |
-| `DEPLOY_SERVICE_ACCOUNT` | Service account that GitHub may impersonate |
+The workflow does not execute automatically on code pushes, pull requests, or a recurring schedule.
 
-You can later create a separate `prod` Environment with different values. No
-code changes are required.
+## 5. Google Cloud Configuration
 
-The bucket, Dataproc batch, and BigQuery dataset all use `GCP_REGION`. Keeping
-them in one region avoids an indirect BigQuery-load location mismatch.
+The pipeline uses GitHub Environment variables rather than hardcoded project-specific configuration.
 
-### 3. Run it manually
+Create a GitHub Environment, such as `dev`, and configure:
 
-Open **Actions → IAM Pipeline (Manual, Low Cost) → Run workflow**. Select the
-Environment and one operation:
+| Variable | Purpose |
+|---|---|
+| `GCP_PROJECT_ID` | Google Cloud project identifier |
+| `BUCKET_NAME` | Cloud Storage bucket for Parquet datasets |
+| `BQ_DATASET` | Target BigQuery dataset |
+| `DATAPROC_SERVICE_ACCOUNT` | Service account used by the Spark batch |
+| `GCP_REGION` | Google Cloud region; defaults to `us-central1` |
 
-| Operation | Cloud behavior | Cost posture |
-| --- | --- | --- |
-| `validate-only` | Runs compile, lint, and tests; never authenticates to GCP | No GCP usage |
-| `ingestion-only` | Creates/reuses Pub/Sub and Storage, then writes Parquet | Tiny sample-data usage; no Spark |
-| `full-pipeline` | Runs ingestion, then exactly one Spark batch and BigQuery writes | Paid serverless compute while the batch runs |
+### Authentication
 
-Start with `validate-only`. Then use `ingestion-only`. Run `full-pipeline` only
-when both succeed.
+The workflow supports two authentication configurations:
 
-## Cost guardrails
+**Option 1 — Workload Identity Federation**
 
-- Nothing runs on pushes, pull requests, or a schedule.
-- `validate-only` cannot reach the cloud job because it has no GCP credentials.
-- One Environment can have only one pipeline run at a time.
-- A full run submits exactly one Spark batch using runtime 2.2.
-- Spark dynamic allocation is capped at two executors for this small dataset.
-- Dataproc receives `--ttl=30m`; GitHub stops waiting after 45 minutes.
-- Pub/Sub unacknowledged-message retention is one day.
-- A newly created bucket receives a 30-day object-deletion lifecycle rule.
-- Soft delete is disabled only on a newly created dedicated bucket, preventing
-  deleted demo objects from continuing to incur storage charges.
-- An existing bucket is reused without changing its lifecycle, because it may
-  contain unrelated data. Add a lifecycle manually if it is dedicated to this
-  project.
-- Topics, subscriptions, buckets, datasets, and result tables remain after a
-  run, but none of them is an always-on compute service.
+Configure:
 
-These controls bound runtime, not currency. Cloud rates, minimums, retries, and
-other resources in the same billing account can still affect the bill. Create a
-small Google Cloud budget and alerts before the first full run. Budget alerts
-warn you; they do not automatically stop services.
+- `WIF_PROVIDER`
+- `DEPLOY_SERVICE_ACCOUNT`
 
-## Mac setup and local validation
+This enables keyless authentication through a configured GitHub-to-Google-Cloud trust relationship.
 
-GitHub runs do not require local Python or Java. Install these only if you want
-to develop or test on your Mac.
+**Option 2 — Service account key**
+
+Configure the `GCP_SA_KEY` GitHub Environment secret with the contents of the service account JSON key.
+
+Do not commit service account keys to the repository. For shared or production environments, separate deployment and runtime identities and apply least-privilege permissions.
+
+Ensure that Cloud Storage, the Dataproc batch, and BigQuery are configured in compatible locations.
+
+## 6. Cost-Conscious Design
+
+The implementation intentionally avoids continuously running orchestration infrastructure.
+
+Its operational safeguards include:
+
+- Manually initiated cloud execution.
+- Separate validation and ingestion modes.
+- A single Dataproc Serverless batch per full run.
+- A maximum of two dynamically allocated Spark executors.
+- A 30-minute Dataproc batch TTL.
+- A 45-minute GitHub workflow wait limit.
+- A one-day Pub/Sub unacknowledged-message retention period.
+- A 30-day object lifecycle policy for newly created storage buckets.
+- No always-on virtual machines or persistent orchestration services.
+
+The repository does not require Cloud Composer, Airflow, Cloud Run, Cloud Scheduler, Docker images, or Google Cloud Workflows.
+
+**Cost limitation:** Runtime limits reduce the potential for uncontrolled compute usage but do not guarantee a fixed cost. Cloud pricing, retries, retained resources, and other billing-account usage can affect charges.
+
+Google Cloud budget alerts should be configured before executing the full pipeline.
+
+## 7. Local Development and Validation
+
+The repository includes a local development and testing workflow.
+
+For macOS:
 
 ```bash
 brew install python@3.12 openjdk@17
+
 export PATH="$(brew --prefix openjdk@17)/bin:${PATH}"
+
 export JAVA_HOME="$(brew --prefix openjdk@17)/libexec/openjdk.jdk/Contents/Home"
 
 python3.12 -m venv .venv
 source .venv/bin/activate
+
 python -m pip install --upgrade pip
 python -m pip install -r requirements-dev.txt
+
 python -m compileall -q .
 ruff check .
 pytest -q
 ```
 
-Apple Silicon and Intel Macs are both supported because `brew --prefix`
-resolves the correct Homebrew path.
-
-To run the Spark transformations locally without writing to BigQuery, first
-provide local Parquet files under one directory per source, then use:
+The pipeline also supports a local Spark dry run against previously prepared Parquet files, without writing to BigQuery:
 
 ```bash
 spark-submit spark_job/spark_transformation_job.py \
@@ -189,63 +236,102 @@ spark-submit spark_job/spark_transformation_job.py \
   --dry_run
 ```
 
-The GitHub path is easier for the first end-to-end cloud run because it handles
-resource creation, authentication, ingestion, packaging, and Spark submission.
+GitHub Actions handles cloud resource configuration and batch submission for the end-to-end cloud workflow.
 
-## Repository map
-
-```text
-.github/workflows/run-pipeline.yaml  only deployment workflow
-config/gcs-lifecycle.json            cleanup rule for a newly created bucket
-data/                                six synthetic IAM CSV sources
-pipeline_config.py                   source names, files, IDs, required columns
-producer.py                          validates and publishes CSV rows
-consumer.py                          pulls, deduplicates, writes Parquet, then acks
-ingest.py                            bounded producer + consumer entry point
-spark_job/schemas.py                 explicit Spark schemas
-spark_job/detections.py              22 IAM detections
-spark_job/spark_transformation_job.py consolidated Spark/BigQuery job
-tests/                               ingestion, workflow, and Spark validation
-```
-
-## BigQuery outputs
-
-The full run replaces these tables:
+## 8. Repository Structure
 
 ```text
-impossible_login_anomalies           mfa_bypass_events
-mfa_bypass_events_all_apps           impossible_travel_events
-privilege_escalation_without_request ad_volume_spikes
-rejected_but_executed                high_risk_sequence
-excessive_data_transferred           role_drift
-stale_access                         multi_app_single_session
-mfa_drift                            suspicious_approver_behavior
-ad_group_churn_rate                  orphan_event_detection
-orphan_user_detection               cleanest_users
-shadow_access_events                 risk_scores
-identity_timelines                   suspicious_time_warp
+IAM_NEW_1/
+|
+|-- .github/
+|   └── workflows/
+|       └── run-pipeline.yaml
+|
+|-- config/
+|   └── gcs-lifecycle.json
+|
+|-- data/
+|   └── Synthetic IAM source datasets
+|
+|-- producer.py
+|-- consumer.py
+|-- ingest.py
+|-- pipeline_config.py
+|
+|-- spark_job/
+|   |-- schemas.py
+|   |-- detections.py
+|   └── spark_transformation_job.py
+|
+|-- tests/
+|
+|-- requirements.txt
+|-- requirements-dev.txt
+|-- pyproject.toml
+└── README.md
 ```
 
-Each result includes a detection name, deterministic finding ID, event date,
-pipeline run ID, and detection timestamp.
+### Key Components
 
-## If an old Composer environment still exists
+**`producer.py`** — Validates synthetic source datasets and publishes events to Pub/Sub.
 
-Removing Composer code from this repository does not delete an already-created
-Composer environment. List it first:
+**`consumer.py`** — Consumes messages, deduplicates records, writes Parquet datasets to Cloud Storage, and acknowledges successfully processed messages.
 
-```bash
-gcloud composer environments list --project YOUR_PROJECT_ID
-```
+**`ingest.py`** — Coordinates the bounded ingestion workflow.
 
-Only after confirming that it is not shared and that nothing must be preserved,
-delete the exact environment explicitly:
+**`pipeline_config.py`** — Defines source configurations, input files, identifiers, and required columns.
 
-```bash
-gcloud composer environments delete ENVIRONMENT_NAME \
-  --location=REGION \
-  --project=YOUR_PROJECT_ID
-```
+**`spark_job/schemas.py`** — Defines explicit Spark schemas for the source datasets.
 
-That deletion is destructive and is intentionally not automated here.
-# IAM-new
+**`spark_job/detections.py`** — Contains the identity-risk detection logic.
+
+**`spark_job/spark_transformation_job.py`** — Consolidates PySpark processing and BigQuery output generation.
+
+**`tests/`** — Contains tests covering ingestion, workflow behavior, and Spark-related validation.
+
+## 9. Design Decisions and Limitations
+
+Several choices were made to prioritize reproducibility and manageable operational costs.
+
+**Batch processing instead of continuously running analytics**
+
+The included workflow processes a defined synthetic dataset through a manually invoked Spark batch. It is not a continuously operating, low-latency detection system.
+
+**Deterministic detection logic**
+
+Identity-risk findings are computed through explicit PySpark logic rather than generated by a language model. This makes the detection rules inspectable and testable.
+
+**Synthetic data**
+
+The included datasets support development and demonstration without requiring access to confidential enterprise identity records. They do not represent the full variability of production IAM environments.
+
+**Replaceable analytical outputs**
+
+BigQuery result tables reflect the current batch's findings. The workflow is not designed as a historical append-only detection warehouse.
+
+**Cost-conscious operation**
+
+Compute-intensive processing runs only when invoked, with bounded Spark resources and execution time.
+
+These decisions suit an independent engineering demonstration. Production adoption would require additional work on scalability, operational monitoring, access controls, data quality, and detection validation.
+
+## 10. Relationship to IAM Insights
+
+This repository is one component of the broader IAM Insights architecture.
+
+| Repository | Responsibility |
+|---|---|
+| **IAM_NEW_1** | IAM event ingestion, Parquet storage, PySpark transformations, and BigQuery identity analytics |
+| **multi-agent-iam-demo** | Governed agentic investigation, semantic catalog, MCP tools, query validation, application workflows, and evaluation |
+
+The broader project explores how structured identity analytics can support evidence-backed investigations through an AI-assisted interface.
+
+The pipeline and agent repositories are documented separately to make their individual responsibilities and implementation boundaries clear.
+
+**Project portfolio:** https://sasidharmeka.github.io/iam-insights/
+
+**Agent and evaluation repository:** https://github.com/sasidharmeka/multi-agent-iam-demo
+
+---
+
+*This repository is an independent technical project using synthetic IAM data. It is intended for engineering demonstration and experimentation, not as a validated production security detection system.*
